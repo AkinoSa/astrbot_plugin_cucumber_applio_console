@@ -401,9 +401,15 @@
 
     if (tip) tip.style.display = "inline-block";
 
-    // 检查是否处于开机建联中（由后端 _kaggle_starting_since / kernel_status=RUNNING 持续锁定，避免重复点击）
+    // 检查是否处于开机建联中：若后端明确返回 is_starting === false（如在 Kaggle 网页取消了队列），立即解除本地记忆锁定
+    if (k && typeof k.is_starting === "boolean" && !k.is_starting) {
+      state.kgStartingAt = 0;
+      if (typeof state.unlockKaggle === "function") state.unlockKaggle();
+    }
     const memStarting = Number(state.kgStartingAt || 0) > Date.now() - 360000 && !(k && k.online);
-    const isStarting = Boolean((k && k.is_starting) || memStarting);
+    const isStarting = Boolean(
+      (k && k.is_starting === true) || ((k == null || k.is_starting == null) && memStarting)
+    );
 
     if (isStarting) {
       if (dot) dot.className = "status-dot pending";
@@ -2613,6 +2619,14 @@
             toast("云端已连上");
             return;
           }
+          if (status && status.is_starting === false && !status.online) {
+            stopKagglePolling();
+            kaggleActionLock = false;
+            state.kgStartingAt = 0;
+            setKaggleButtonsBusy("start", false);
+            toast("云端实例已停止或取消排队，已恢复可开机状态", 4000);
+            return;
+          }
           if (attempts >= maxAttempts && !(status && status.is_starting)) {
             stopKagglePolling();
             kaggleActionLock = false;
@@ -2628,6 +2642,7 @@
     }
     state.ensureKaggleStartPolling = ensureKaggleStartPolling;
     state.fetchKaggleStatus = fetchKaggleStatus;
+    state.unlockKaggle = () => { kaggleActionLock = false; stopKagglePolling(); };
 
     async function refreshKaggleStatus() {
       const btns = [$("#btnRefreshKaggle"), $("#btnRvcRefreshKaggle")];

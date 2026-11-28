@@ -486,18 +486,18 @@ class PageApi:
         result["latency_ms"] = int((_now() - started) * 1000)
         return _ok(result)
 
-    async def _fetch_kaggle_api_info(self) -> dict:
+    async def _fetch_kaggle_api_info(self, force: bool = False) -> dict:
         """异步获取 Kaggle 配额与运行状态（60s 缓存 + 单飞锁 + 放到工作线程，避免阻塞事件循环）。"""
         now = time.time()
         cached = getattr(self, "_kaggle_api_cache", None)
-        if cached and (now - cached.get("at", 0) < 60):
+        if not force and cached and (now - cached.get("at", 0) < 60):
             return cached.get("data", {})
         if self._kaggle_api_lock is None:
             self._kaggle_api_lock = asyncio.Lock()
         async with self._kaggle_api_lock:
             now = time.time()
             cached = getattr(self, "_kaggle_api_cache", None)
-            if cached and (now - cached.get("at", 0) < 60):
+            if not force and cached and (now - cached.get("at", 0) < 60):
                 return cached.get("data", {})
             return await asyncio.to_thread(self._fetch_kaggle_api_info_sync)
 
@@ -600,7 +600,7 @@ class PageApi:
         except Exception:
             pass
 
-    async def _probe_kaggle_status(self, fast: bool = False) -> dict:
+    async def _probe_kaggle_status(self, fast: bool = False, force: bool = False) -> dict:
         """探测 Kaggle 云端端点健康状态与运行指标。"""
         arch = self.cfg.get("architecture") if isinstance(self.cfg, dict) else {}
         endpoint = str(getattr(self.plugin, "kaggle_endpoint", "") or self._get_cfg("architecture.kaggle_endpoint") or self._get_cfg("kaggle_endpoint") or arch.get("kaggle_endpoint") or "").strip()
@@ -613,7 +613,7 @@ class PageApi:
             if has_token and exec_mode == "kaggle_hybrid" and (time.time() - cached.get("at", 0) >= 60):
                 self._kick_kaggle_api_refresh()
         else:
-            api_info = await self._fetch_kaggle_api_info()
+            api_info = await self._fetch_kaggle_api_info(force=force)
         quota_text = api_info.get("gpu_quota_text")
         quota_tip = f"每周 GPU 剩余: {quota_text} (看门狗 10 分钟无任务自动关机防扣费)" if quota_text else "10 分钟无任务自动关机"
 
@@ -623,9 +623,19 @@ class PageApi:
         if shutting_since and (now - shutting_since >= 45):
             self.plugin._kaggle_shutting_since = 0
 
+        k_stat = str(api_info.get("kernel_status") or "").upper()
         starting_since = getattr(self.plugin, "_kaggle_starting_since", 0)
         bg_watch_active = bool(getattr(self.plugin, "_kaggle_bg_watch_active", False))
         starting_window = 1200 if bg_watch_active else 360
+
+        # 若 Kaggle 官方 API 明确返回实例已停止/被手动取消/出错（且已过冷启动最初 15s 状态切换宽限期），立即清除本地开机锁定
+        is_terminal_stopped = k_stat in ("COMPLETE", "STOPPED", "ERROR") or k_stat.startswith("CANCEL")
+        if is_terminal_stopped:
+            if not starting_since or (now - starting_since > 15):
+                self.plugin._kaggle_starting_since = 0
+                self.plugin._kaggle_bg_watch_active = False
+                starting_since = 0
+
         is_starting = False
         starting_elapsed = 0
         if not is_shutting and starting_since and (now - starting_since < starting_window):
@@ -698,7 +708,7 @@ class PageApi:
                 tip_text = f"Kaggle 远程冷启动指令已于 {starting_elapsed} 秒前下发，云端实例正在启动与加载模型，预计 2~4 分钟就绪（请勿重复点击开机）..."
             else:
                 tip_text = "Kaggle 云端实例已处于启动/运行队列中，正在等待隧道与服务就绪（请勿重复点击开机）..."
-        elif k_stat in ("COMPLETE", "STOPPED", "CANCELLED"):
+        elif k_stat in ("COMPLETE", "STOPPED", "ERROR") or k_stat.startswith("CANCEL"):
             off_text = "休眠关机 (官方 API 确认已停机)"
             tip_text = f"Kaggle 官方 API 已核验实例彻底关机停止计费。本周 GPU 剩余 {quota_text or '充裕'}。翻唱任务自动由本地网关无缝兜底。"
         else:
@@ -721,15 +731,22 @@ class PageApi:
 
     async def kaggle_status(self) -> dict:
         fast = str(_arg("fast") or "").strip().lower() in ("1", "true", "yes")
-        return _ok(await self._probe_kaggle_status(fast=fast))
+        return _ok(await self._probe_kaggle_status(fast=fast, force=not fast))
 
     async def kaggle_cold_start(self) -> dict:
         """通过 Kaggle 官方 API/CLI 远程触发云端 GPU 实例开机（免手动开网页 Run All）。"""
         now = time.time()
         starting_window = 1200 if getattr(self.plugin, "_kaggle_bg_watch_active", False) else 360
         if getattr(self.plugin, "_kaggle_starting_since", 0) and (now - self.plugin._kaggle_starting_since < starting_window):
-            elapsed = int(now - self.plugin._kaggle_starting_since)
-            return _ok({"message": f"云端开机已在进行中（已等待 {elapsed} 秒），请耐心等待建联，无需重复点击。"})
+            # 若用户在 Kaggle 网页手动取消了队列，实时核验一次官方状态并放行重新开机
+            api_info = await self._fetch_kaggle_api_info(force=True)
+            k_stat = str(api_info.get("kernel_status") or "").upper()
+            if k_stat in ("COMPLETE", "STOPPED", "ERROR") or k_stat.startswith("CANCEL"):
+                self.plugin._kaggle_starting_since = 0
+                self.plugin._kaggle_bg_watch_active = False
+            else:
+                elapsed = int(now - self.plugin._kaggle_starting_since)
+                return _ok({"message": f"云端开机已在进行中（已等待 {elapsed} 秒），请耐心等待建联，无需重复点击。"})
         self.plugin._kaggle_shutting_since = 0
         ok, msg = await self.plugin.cold_start_kaggle()
         if not ok:

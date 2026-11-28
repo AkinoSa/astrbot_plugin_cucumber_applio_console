@@ -2756,7 +2756,7 @@ class MusicPlugin(Star):
             if '"' in out:
                 st = out.split('"')[1].replace("KernelWorkerStatus.", "").strip().upper()
             else:
-                for token in ("QUEUED", "RUNNING", "COMPLETE", "ERROR", "CANCEL_REQUESTED", "CANCELLED"):
+                for token in ("QUEUED", "RUNNING", "COMPLETE", "ERROR", "CANCEL_ACKNOWLEDGED", "CANCEL_REQUESTED", "CANCELLED"):
                     if token in out.upper():
                         st = token
                         break
@@ -2784,7 +2784,7 @@ class MusicPlugin(Star):
                         logger.info("[KaggleHybrid] 后台监听确认云端实例已上线就绪，后续翻唱任务将自动切回云端 GPU。")
                         return
                     k_stat, meta_id = await self._query_kaggle_kernel_status()
-                    if k_stat in ("COMPLETE", "STOPPED", "CANCELLED", "ERROR"):
+                    if k_stat in ("COMPLETE", "STOPPED", "ERROR") or k_stat.startswith("CANCEL"):
                         self._kaggle_starting_since = 0
                         self._kaggle_queued_timed_out_at = 0
                         logger.info(f"[KaggleHybrid] 后台监听发现云端实例已结束 ({meta_id}: {k_stat})，已清理启动状态。")
