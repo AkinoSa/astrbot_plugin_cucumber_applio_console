@@ -539,7 +539,7 @@ class PageApi:
                             used = float(parts[1].replace("h", ""))
                             rem = float(parts[2].replace("h", ""))
                             total = float(parts[3].replace("h", ""))
-                            pct = int((rem / total) * 100) if total > 0 else 0
+                            pct = min(100, max(0, round((rem / total) * 100))) if total > 0 else 0
                             info["gpu_quota_used"] = round(used, 2)
                             info["gpu_quota_total"] = round(total, 2)
                             info["gpu_quota_remaining"] = round(rem, 2)
@@ -710,10 +710,10 @@ class PageApi:
                 tip_text = "Kaggle 云端实例已处于启动/运行队列中，正在等待隧道与服务就绪（请勿重复点击开机）..."
         elif k_stat in ("COMPLETE", "STOPPED", "ERROR") or k_stat.startswith("CANCEL"):
             off_text = "休眠关机 (官方 API 确认已停机)"
-            tip_text = f"Kaggle 官方 API 已核验实例彻底关机停止计费。本周 GPU 剩余 {quota_text or '充裕'}。翻唱任务自动由本地网关无缝兜底。"
+            tip_text = "Kaggle 官方 API 已核验实例彻底关机停止计费；翻唱任务自动由本地网关无缝兜底。"
         else:
             off_text = "休眠关机"
-            tip_text = f"Kaggle 当前处于休眠关机状态以节省您的 GPU 时长。本周剩余 {quota_text or '充足'}；当前翻唱将自动由本地设备兜底。"
+            tip_text = "Kaggle 当前处于休眠关机状态；当前翻唱将自动由本地设备兜底。"
 
         return {
             "configured": True,
