@@ -3417,27 +3417,43 @@ class MusicPlugin(Star):
         return max(entries, key=lambda v: v.get("start_time", 0))
 
     async def _inject_message_to_context(self, event: AstrMessageEvent, content: str, role: str = "assistant"):
-        """将消息注入到 LLM 的对话上下文中（方案A）"""
+        """将消息注入到 LLM 的对话上下文中（方案A）
+
+        写库是「读快照 → 追加 → 提交并校验版本」的乐观锁。如果 Agent 回合正在
+        收尾（还在追加消息），会抛 ConversationConflictError，原来直接记一条
+        ERROR 就放弃，注入静默丢失。这里每次重试都重新读一遍历史再提交，最多 4 次；
+        仍失败只记 debug（注入属于附送能力，不能影响聊天主流程）。
+        """
         if not self.enable_inject_context:
             return
-        try:
-            conv_mgr = self.context.conversation_manager
-            unified_msg_origin = event.unified_msg_origin
-            cid = await conv_mgr.get_curr_conversation_id(unified_msg_origin)
-            if not cid:
-                logger.debug("[RVC控制台] 未找到当前对话ID，无法注入上下文")
+        import asyncio as _asyncio
+        import json
+        conv_mgr = self.context.conversation_manager
+        unified_msg_origin = event.unified_msg_origin
+        last_exc = None
+        for attempt in range(4):
+            try:
+                cid = await conv_mgr.get_curr_conversation_id(unified_msg_origin)
+                if not cid:
+                    logger.debug("[RVC控制台] 未找到当前对话ID，无法注入上下文")
+                    return
+                conv = await conv_mgr.get_conversation(unified_msg_origin, cid)
+                if not conv:
+                    logger.debug("[RVC控制台] 未找到对话对象，无法注入上下文")
+                    return
+                history = json.loads(conv.history) if conv.history else []
+                history.append({"role": role, "content": content})
+                await conv_mgr.update_conversation(unified_msg_origin, cid, history=history)
+                logger.debug(f"[RVC控制台] 已注入{role}消息到上下文: {content[:50]}...")
                 return
-            conv = await conv_mgr.get_conversation(unified_msg_origin, cid)
-            if not conv:
-                logger.debug("[RVC控制台] 未找到对话对象，无法注入上下文")
-                return
-            import json
-            history = json.loads(conv.history) if conv.history else []
-            history.append({"role": role, "content": content})
-            await conv_mgr.update_conversation(unified_msg_origin, cid, history=history)
-            logger.debug(f"[RVC控制台] 已注入{role}消息到上下文: {content[:50]}...")
-        except Exception as e:
-            logger.error(f"[RVC控制台] 注入上下文失败: {e}")
+            except Exception as e:  # noqa: BLE001
+                last_exc = e
+                if attempt < 3:
+                    await _asyncio.sleep(0.35 * (attempt + 1))
+                    continue
+        logger.debug(
+            f"[RVC控制台] 注入上下文跳过（会话正在更新）: "
+            f"{type(last_exc).__name__}: {last_exc}")
 
     def _is_generic_persona(self, persona) -> bool:
         """判断是否是系统默认/通用助手人格。"""
