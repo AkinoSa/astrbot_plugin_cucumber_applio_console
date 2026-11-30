@@ -32,11 +32,30 @@ TTS_TASK_TTL = 3600  # 与网关 GW_TTS_TTL 保持一致（秒）
 
 
 def _gateway_work(plugin) -> str:
-    """读插件配置里的网关工作目录（宿主机路径）；未配置返回空串。"""
+    """读网关工作目录（宿主机路径）。
+
+    优先走插件的 `_gateway_work_dir()`（含环境变量/配置/共享目录兜底），
+    这样配置留空时 TTS 输入仍会落到网关能读到的白名单目录，不会因空路径直接失败。
+    """
+    try:
+        fn = getattr(plugin, "_gateway_work_dir", None)
+        if callable(fn):
+            gw = str(fn() or "").strip()
+            if gw:
+                return gw
+    except Exception:  # noqa: BLE001
+        pass
     try:
         gw = str(plugin.config.get("gateway_work_dir", "") or "").strip()
-    except Exception:
+    except Exception:  # noqa: BLE001
         gw = ""
+    if not gw:
+        try:
+            adv = plugin.config.get("advanced") if isinstance(plugin.config, dict) else None
+            if isinstance(adv, dict):
+                gw = str(adv.get("gateway_work_dir") or "").strip()
+        except Exception:  # noqa: BLE001
+            gw = ""
     return gw
 
 
