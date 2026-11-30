@@ -1093,7 +1093,9 @@
           <ul class="steps">${stepsHtml}</ul>
           <p class="hint">${active.stage_from === "gateway"
             ? "步骤来自 Gateway 中间文件，实时反映进度。"
-            : "Gateway 未提供分步信号，步骤按阶段估算。"}</p>
+            : active.stage_from === "cloud"
+            ? "步骤来自云端任务阶段上报，随处理进度更新。"
+            : "暂无分步信号，步骤按阶段估算。"}</p>
         </article>`;
     } else {
       nowCard = `<article class="card">
