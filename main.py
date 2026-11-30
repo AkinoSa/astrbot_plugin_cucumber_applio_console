@@ -3227,6 +3227,12 @@ class MusicPlugin(Star):
                     **reverb_kwargs,
                     **applio_kwargs,
                 }
+                # 本地网关同样显式提交 track_type，并剔除网关不认识的参数（避免混响等参数被拒）
+                _pnames = self._client_api_parameter_names(client, "/convert")
+                if _pnames and "track_type" in _pnames:
+                    legacy_kwargs["track_type"] = str(track_type or "vocals").strip().lower()
+                if _pnames:
+                    legacy_kwargs = {k: v for k, v in legacy_kwargs.items() if k in _pnames}
                 result, cache_hit = await self._async_predict(
                     client,
                     **legacy_kwargs,
