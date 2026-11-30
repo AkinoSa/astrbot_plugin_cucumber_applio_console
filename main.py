@@ -2270,10 +2270,13 @@ class MusicPlugin(Star):
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"[RVC控制台] 运行时配置同步失败（不影响已保存值）: {exc}")
 
-    def _set_cover_stage(self, stage: str) -> None:
+    def _set_cover_stage(self, stage: str, source: str = "") -> None:
         if self._cover_active is not None:
             self._cover_active["stage"] = stage
             self._cover_active["updated"] = time.time()
+            if source:
+                # 标记阶段来源（cloud=云端任务上报），控制台据此显示真实信号文案
+                self._cover_active["stage_from"] = source
 
     async def _acquire_cover_slot(self, umo: str, label: str,
                                   meta: Optional[dict] = None) -> bool:
@@ -2579,7 +2582,7 @@ class MusicPlugin(Star):
 
         # 1. 如果是本地音源文件，先上传到 Kaggle 端点
         if os.path.isfile(str(song_name_src)):
-            self._set_cover_stage("正在向云端上传音源")
+            self._set_cover_stage("正在向云端上传音源", source="cloud")
             if isinstance(getattr(self, "_cover_active", None), dict):
                 self._cover_active["step"] = 2
             logger.info(f"[KaggleHybrid] 正在向云端上传本地音源: {song_name_src}")
@@ -2593,13 +2596,13 @@ class MusicPlugin(Star):
             logger.info(f"[KaggleHybrid] 音源上传成功，远端路径: {remote_song_src}")
 
         # 1.5 确保目标音色模型已就绪于 Kaggle 云端（自动从本地同步缺失音色）
-        self._set_cover_stage("正在同步音色模型至云端")
+        self._set_cover_stage("正在同步音色模型至云端", source="cloud")
         if isinstance(getattr(self, "_cover_active", None), dict):
             self._cover_active["step"] = 2
         await self._ensure_model_on_kaggle(target_endpoint, model_name)
 
         # 2. 调用 Kaggle Gradio /convert
-        self._set_cover_stage("云端 GPU 人声分离与变声推理中")
+        self._set_cover_stage("云端 GPU 人声分离与变声推理中", source="cloud")
         if isinstance(getattr(self, "_cover_active", None), dict):
             self._cover_active["step"] = 3
         async with self._get_gradio_client(target_endpoint) as client:
@@ -2660,7 +2663,7 @@ class MusicPlugin(Star):
             if "cover_" in os.path.basename(target_remote) and t_type in ("vocals", "vocal"):
                 target_remote = result_str.replace("cover_", "converted_")
 
-            self._set_cover_stage("正在拉取云端成品音频")
+            self._set_cover_stage("正在拉取云端成品音频", source="cloud")
             if isinstance(getattr(self, "_cover_active", None), dict):
                 self._cover_active["step"] = 4
             logger.info(f"[KaggleHybrid] 正在从云端拉取目标音频 (type={'人声+伴奏结合' if t_type == 'cover' else '纯人声'}): {target_remote}")
@@ -3059,6 +3062,7 @@ class MusicPlugin(Star):
         logger.info(f"[KaggleHybrid] 云端 Kaggle 端点 ({target}) 当前未连通，正在检查/唤醒云端实例...")
         if isinstance(getattr(self, "_cover_active", None), dict):
             self._cover_active["stage"] = "正在唤醒云端算力实例..."
+            self._cover_active["stage_from"] = "cloud"
             self._cover_active["step"] = 1
         send_notice = bool(getattr(self, "kaggle_cold_start_notice", False) or self.config.get("kaggle_cold_start_notice") or arch.get("kaggle_cold_start_notice", False))
         if event is not None and send_notice:
@@ -3078,6 +3082,7 @@ class MusicPlugin(Star):
             elapsed = int(time.time() - start_wait)
             if isinstance(getattr(self, "_cover_active", None), dict):
                 self._cover_active["stage"] = f"正在等待云端就绪 ({elapsed}s/{max_wait}s)"
+                self._cover_active["stage_from"] = "cloud"
                 self._cover_active["step"] = 1
                 self._cover_active["updated"] = time.time()
             await asyncio.sleep(5)
@@ -3122,13 +3127,14 @@ class MusicPlugin(Star):
                 f"[KaggleHybrid] 收到翻唱任务（歌名={song_name_src}，音色={model_name}，模式={render_mode or 'default'}，音轨={track_type or 'vocals'}）。"
                 f"调度云端 Kaggle Notebook 推理通道: {kaggle_url}"
             )
-            self._set_cover_stage("正在连接云端服务器")
+            self._set_cover_stage("正在连接云端服务器", source="cloud")
             if isinstance(getattr(self, "_cover_active", None), dict):
                 self._cover_active["step"] = 1
             is_ready, reason = await self._ensure_kaggle_online_or_cold_start(event=event)
             if is_ready:
                 if isinstance(getattr(self, "_cover_active", None), dict):
                     self._cover_active["stage"] = "准备音源与模型"
+                    self._cover_active["stage_from"] = "cloud"
                     self._cover_active["step"] = 2
                 max_retries = 2
                 for attempt in range(1, max_retries + 1):
