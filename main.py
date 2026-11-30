@@ -2073,14 +2073,74 @@ class MusicPlugin(Star):
             return "http://127.0.0.1:3333/"
 
     def _gateway_work_dir(self) -> str:
-        """网关工作目录（宿主机路径），来自配置 `gateway_work_dir`；未配置返回空串。"""
+        """网关工作目录（宿主机路径），来自配置 `gateway_work_dir`。
+
+        未配置时不再返回空串（那样 out/logs 会被判成不可读、云端回传的成品
+        只能丢到 /tmp、任务记录也不落盘）。这里按「环境变量 → 配置 →
+        网关共享目录 cucumber_work → 插件数据目录下 gateway_work」的顺序兜底，
+        并确保 out/logs/uploads 三个子目录始终存在。
+        """
+        env_gw = str(os.environ.get("CHORUS_GATEWAY_WORK") or "").strip()
+        if env_gw:
+            self._ensure_gateway_work_dirs(env_gw)
+            return env_gw
         try:
             val = self.config.get("gateway_work_dir")
             if not val and isinstance(self.config.get("advanced"), dict):
                 val = self.config["advanced"].get("gateway_work_dir")
-            return str(val or "").strip()
-        except Exception:
+            gw = str(val or "").strip()
+        except Exception:  # noqa: BLE001
+            gw = ""
+        if not gw:
+            # cucumber_work 是网关侧挂载与 TTS 输入白名单使用的目录名，存在时优先沿用
+            legacy = os.path.join(os.path.dirname(_plugin_data_dir()), "cucumber_work")
+            gw = legacy if os.path.isdir(legacy) else os.path.join(_plugin_data_dir(), "gateway_work")
+        self._ensure_gateway_work_dirs(gw)
+        return gw
+
+    def _ensure_gateway_work_dirs(self, gw: str = "") -> str:
+        """确保网关工作目录及其 out/logs/uploads 子目录存在，返回可用路径。"""
+        base = str(gw or "").strip()
+        if not base:
             return ""
+        try:
+            for sub in ("", "out", "logs", "uploads"):
+                os.makedirs(os.path.join(base, sub) if sub else base, exist_ok=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[RVC控制台] 创建网关工作目录失败: %s", exc)
+            return base
+        if not getattr(self, "_gw_pruned", False):
+            self._gw_pruned = True
+            try:
+                self._prune_gateway_out_dir(os.path.join(base, "out"))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[RVC控制台] 成品目录清理失败: %s", exc)
+        return base
+
+    def _prune_gateway_out_dir(self, out_dir: str, keep: int = 300, max_age_days: int = 30) -> int:
+        """成品目录保留策略：只清理音频，最多保留 keep 个、超过 max_age_days 天的删除。"""
+        removed = 0
+        audio_ext = {".wav", ".mp3", ".flac", ".m4a", ".ogg", ".aac", ".opus"}
+        try:
+            now = time.time()
+            files = [
+                p for p in Path(out_dir).glob("*")
+                if p.is_file() and not p.is_symlink() and p.suffix.lower() in audio_ext
+            ]
+            files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            for idx, p in enumerate(files):
+                try:
+                    age_days = (now - p.stat().st_mtime) / 86400
+                    if idx >= keep or age_days > max_age_days:
+                        p.unlink()
+                        removed += 1
+                except Exception:  # noqa: BLE001
+                    continue
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[RVC控制台] 遍历成品目录失败: %s", exc)
+        if removed:
+            logger.info(f"[RVC控制台] 成品目录清理：删除 {removed} 个过期产物")
+        return removed
 
     def _gateway_out_dir(self) -> str:
         gw = self._gateway_work_dir()

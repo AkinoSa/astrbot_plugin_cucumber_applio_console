@@ -70,7 +70,18 @@ def _gateway_work(plugin) -> Path:
                 gw = str(plugin.config["advanced"].get("gateway_work_dir", "") or "").strip()
     except Exception:  # noqa: BLE001
         gw = ""
-    return Path(gw) if gw else Path()
+    if not gw:
+        # 未配置时兜底到插件数据目录，避免 tasks_available / outputs_available 恒为 false
+        gw = str(_data_dir() / "gateway_work")
+    return Path(gw)
+
+
+def _dir_readable(path: Path) -> bool:
+    """目录存在且当前进程可读（可进入），用于「任务目录 / 成品目录可读」判定。"""
+    try:
+        return path.is_dir() and os.access(str(path), os.R_OK | os.X_OK)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _upload_dir(plugin) -> Path:
@@ -846,8 +857,8 @@ class PageApi:
             "recent_jobs": [self._job_public(j) for j in jobs],
             "paths": {
                 "gateway_work": str(_gateway_work(self.plugin) or "(未配置)"),
-                "tasks_available": _task_log_dir(self.plugin).is_dir(),
-                "outputs_available": _out_dir(self.plugin).is_dir(),
+                "tasks_available": _dir_readable(_task_log_dir(self.plugin)),
+                "outputs_available": _dir_readable(_out_dir(self.plugin)),
             },
             "server_time": time.strftime("%Y-%m-%d %H:%M:%S"),
         })
@@ -895,7 +906,7 @@ class PageApi:
             "items": rows[:limit],
             "total": len(rows),
             "sources": {
-                "gateway_records": _task_log_dir(self.plugin).is_dir(),
+                "gateway_records": _dir_readable(_task_log_dir(self.plugin)),
                 "webui_jobs": bool(self._jobs),
             },
         })
