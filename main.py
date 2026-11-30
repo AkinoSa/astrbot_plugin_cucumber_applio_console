@@ -2428,7 +2428,6 @@ class MusicPlugin(Star):
         start_time: Optional[str] = None,
     ) -> tuple[Any, bool]:
         """排队后提交给 RVC 中间层（同一时间只跑一个，其余排队）。"""
-        # [defmode-patch-2]
         if not render_mode:
             _rm = str(getattr(self, 'render_mode', 'full') or 'full').strip().lower()
             render_mode = _rm if _rm in ('chorus', 'full', 'custom') else 'full'
@@ -5293,7 +5292,6 @@ class MusicPlugin(Star):
             )
             return
 
-        # [defmode-patch]
         render_mode = str(getattr(self, 'render_mode', 'full') or 'full').strip().lower()
         if render_mode not in ('chorus', 'full', 'custom'):
             render_mode = 'full'
@@ -5818,7 +5816,6 @@ class MusicPlugin(Star):
         注意：
             RVC 功能可能已在配置中禁用，此时会返回错误提示。
         '''
-        # [defmode-patch]
         _rm = str(render_mode or '').strip().lower()
         if _rm not in ('chorus', 'full', 'custom'):
             _rm = str(getattr(self, 'render_mode', 'full') or 'full').strip().lower()
@@ -5882,7 +5879,6 @@ class MusicPlugin(Star):
         ``song_name`` 原样整串交给搜歌入口；``artist_name`` 非空才当过滤条件，
         由 :func:`source_router.pick_best_song` 统一处理（不再拼搜索串）。
         """
-        # [smartcover-defmode-patch-async]
         if render_mode not in ('chorus', 'full', 'custom'):
             render_mode = str(getattr(self, 'render_mode', 'full') or 'full').strip().lower()
         if render_mode not in ('chorus', 'full', 'custom'):
@@ -6227,7 +6223,6 @@ class MusicPlugin(Star):
             - 本工具采用异步执行，会立即返回并后台处理，完成后自动发送音频
             - 取歌走插件配置的音源顺序（默认网易云 → 酷狗 → 酷我 → QQ 音乐）
         '''
-        # [smartcover-defmode-patch]
         # smart_cover 与 rvc_cover 保持一致：未显式传入就跟随插件配置
         _rm = str(render_mode or '').strip().lower()
         if _rm not in ('chorus', 'full', 'custom'):
@@ -6350,7 +6345,6 @@ class MusicPlugin(Star):
         ``song_name`` 是用户说的歌名整串（版本名留在里面），``artist_name`` 只在
         用户明确说出歌手时才有值，两者分开传给取歌入口，不再拼成一个搜索串。
         """
-        # [smartcover-defmode-patch-async]
         if render_mode not in ('chorus', 'full', 'custom'):
             render_mode = str(getattr(self, 'render_mode', 'full') or 'full').strip().lower()
         if render_mode not in ('chorus', 'full', 'custom'):
