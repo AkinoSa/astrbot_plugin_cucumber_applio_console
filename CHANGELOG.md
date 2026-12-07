@@ -6,6 +6,14 @@
 
 ---
 
+## v1.0.4（2026-12-07）
+
+### 优化与修复
+- 在 `metadata.yaml` 中补充 AstrBot `v4.30+` 插件视图侧边栏声明（`views`）及插件市场分类（`category: 娱乐`），修复新版 WebUI 侧边栏显示为 `dashboard` 的问题。
+- 优化 Kaggle 运行脚本中 `cloudflared` 二进制下载方式，改用 Python 标准库 `urllib.request` 与 `os.chmod` 替代 Shell `!wget` / `!chmod +x`，降低杀毒引擎启发式误报风险。
+
+---
+
 ## v1.0.3（2026-11-29）
 
 ### 修复

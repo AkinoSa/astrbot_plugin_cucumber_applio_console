@@ -1,10 +1,11 @@
 name: astrbot_plugin_cucumber_applio_console
 display_name: Applio 控制台
 desc: 基于 Applio 现代引擎的高性能 AI 翻唱与 TTS 语音转换控制台，支持原生 WebUI 控制台与 Kaggle 混合云算力调度
-version: 1.0.3
+version: 1.0.4
 author: AkinoSa
 repo: "https://github.com/AkinoSa/astrbot_plugin_cucumber_applio_console"
 astrbot_version: ">=4.16,<5"
+category: 娱乐
 tags:
   - 音乐
   - RVC
@@ -14,3 +15,6 @@ tags:
 support_platforms:
   - aiocqhttp
   - qq_official
+views:
+  - name: dashboard
+    title: Applio 控制台
