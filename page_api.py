@@ -70,7 +70,18 @@ def _gateway_work(plugin) -> Path:
                 gw = str(plugin.config["advanced"].get("gateway_work_dir", "") or "").strip()
     except Exception:  # noqa: BLE001
         gw = ""
-    return Path(gw) if gw else Path()
+    if not gw:
+        # 未配置时兜底到插件数据目录，避免 tasks_available / outputs_available 恒为 false
+        gw = str(_data_dir() / "gateway_work")
+    return Path(gw)
+
+
+def _dir_readable(path: Path) -> bool:
+    """目录存在且当前进程可读（可进入），用于「任务目录 / 成品目录可读」判定。"""
+    try:
+        return path.is_dir() and os.access(str(path), os.R_OK | os.X_OK)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _upload_dir(plugin) -> Path:
@@ -846,8 +857,8 @@ class PageApi:
             "recent_jobs": [self._job_public(j) for j in jobs],
             "paths": {
                 "gateway_work": str(_gateway_work(self.plugin) or "(未配置)"),
-                "tasks_available": _task_log_dir(self.plugin).is_dir(),
-                "outputs_available": _out_dir(self.plugin).is_dir(),
+                "tasks_available": _dir_readable(_task_log_dir(self.plugin)),
+                "outputs_available": _dir_readable(_out_dir(self.plugin)),
             },
             "server_time": time.strftime("%Y-%m-%d %H:%M:%S"),
         })
@@ -895,22 +906,59 @@ class PageApi:
             "items": rows[:limit],
             "total": len(rows),
             "sources": {
-                "gateway_records": _task_log_dir(self.plugin).is_dir(),
+                "gateway_records": _dir_readable(_task_log_dir(self.plugin)),
                 "webui_jobs": bool(self._jobs),
             },
         })
 
+    @staticmethod
+    def _canonical_stage(text: str) -> str:
+        """把网关阶段文案归一到控制台的 4 个步骤标签。"""
+        t = str(text or "").strip()
+        if not t:
+            return ""
+        if any(k in t for k in ("发送", "回传", "拉取", "上传")):
+            return "发送音频"
+        if any(k in t for k in ("混音", "混响", "增益", "收尾")):
+            return "混音收尾"
+        if any(k in t for k in ("推理", "变声", "RVC", "rvc", "缓存命中")):
+            return "变声推理"
+        if "分离" in t:
+            return "人声分离"
+        if any(k in t for k in ("裁剪", "下载", "音源", "准备", "取歌", "加载", "等待")):
+            return "准备音源"
+        return ""
+
     def _infer_gateway_stage(self, started_at: float) -> str:
-        """按 Gateway tasks 目录里的中间文件推断当前处于哪一步（串行任务取最新目录）。"""
+        """推断当前步骤：优先读网关落盘的 tasks/<id>/stage，退回按产物文件推断。"""
         root = _gateway_work(self.plugin) / "tasks"
         if not root.is_dir():
             return ""
         dirs = [d for d in root.iterdir() if d.is_dir()]
         if not dirs:
             return ""
-        latest = max(dirs, key=lambda d: d.stat().st_mtime)
-        if started_at and latest.stat().st_mtime < started_at - 5:
+
+        def _sig(d):
+            newest = 0.0
+            for p in (d, d / "stage"):
+                try:
+                    newest = max(newest, p.stat().st_mtime)
+                except OSError:
+                    continue
+            return newest
+
+        latest = max(dirs, key=_sig)
+        if started_at and _sig(latest) < started_at - 5:
             return ""
+        stage_file = latest / "stage"
+        if stage_file.is_file():
+            try:
+                label = self._canonical_stage(
+                    stage_file.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                label = ""
+            if label:
+                return label
         sep_dir = latest / "sep"
         if sep_dir.is_dir():
             if list(sep_dir.rglob("*_Vocals.wav")):
@@ -953,25 +1001,35 @@ class PageApi:
         if active:
             if not active.get("engine"):
                 active["engine"] = default_engine
-            stage_str = str(active.get("stage") or "")
-            if any(k in stage_str for k in ("连接", "唤醒", "冷启动", "就绪")):
-                active["step"] = 1
-            elif any(k in stage_str for k in ("准备音源", "取歌", "音源准备", "上传")):
-                active["step"] = 2
-            elif "分离" in stage_str:
-                active["step"] = 3
-            elif any(k in stage_str for k in ("变声", "推理")):
-                active["step"] = 4
-            elif any(k in stage_str for k in ("发送", "拉取")):
-                active["step"] = 5
-            elif active.get("at"):
-                stage = self._infer_gateway_stage(float(active.get("at") or 0))
-                if stage:
-                    active["stage"] = stage
-                    active["step"] = {"准备音源": 2, "人声分离": 3, "变声推理": 4}.get(stage, 3)
+            # 信号优先级：网关落盘 stage 文件 > 插件自己的阶段文案。
+            # 云端任务不写本地 tasks 目录，读它只会串到本地残留任务，故跳过。
+            _engine_tag = str(active.get("engine") or "")
+            gw_stage = ("" if "云端" in _engine_tag
+                        else self._infer_gateway_stage(float(active.get("at") or 0)))
+            if gw_stage:
+                step = {"准备音源": 1, "人声分离": 2, "变声推理": 3,
+                        "混音收尾": 3, "发送音频": 4}.get(gw_stage)
+                if step:
+                    active["stage"] = gw_stage
+                    active["step"] = step
                     active["stage_from"] = "gateway"
+            if not active.get("stage_from"):
+                stage_str = str(active.get("stage") or "")
+                step = 0
+                if any(k in stage_str for k in ("连接", "唤醒", "冷启动", "就绪")):
+                    step = 1
+                elif any(k in stage_str for k in ("准备音源", "取歌", "音源", "上传", "同步")):
+                    step = 1
+                elif "分离" in stage_str:
+                    step = 2
+                elif any(k in stage_str for k in ("变声", "推理", "混音")):
+                    step = 3
+                elif any(k in stage_str for k in ("发送", "拉取", "回传")):
+                    step = 4
+                if step:
+                    active["step"] = step
                 elif active.get("user") in ("WebUI", "WebUI 控制台"):
-                    active["step"] = 4
+                    active["step"] = 3
 
         for w in snap.get("waiting") or []:
             if not w.get("engine"):
